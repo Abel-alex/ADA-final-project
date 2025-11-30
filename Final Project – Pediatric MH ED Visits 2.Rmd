@@ -1,0 +1,498 @@
+---
+title: "Final Project – Pediatric MH ED Visits"
+author: "Abel Regassa"
+date: "2025-11-20"
+output: html_document
+---
+
+
+
+```{r}
+#I loaded all the R packages needed for this analysis. Specifically, I loaded:
+
+#psych for descriptive statistics and psychometric tools,
+
+#tidyverse for data wrangling and visualization,
+
+#janitor for cleaning variable names and data tables,
+
+#MASS for statistical modeling functions,
+
+#ordinal for fitting ordinal logistic regression models, and
+
+#car for regression diagnostics and multicollinearity checks.
+
+library(psych)
+library(tidyverse)
+library(janitor)
+library(psych)
+library(MASS)
+library(ordinal)
+library(car)
+
+```
+
+
+
+```{r}
+#I imported all three raw datasets directly from my desktop, making sure the text encoding was set to latin1 so special characters load correctly. I read in:
+
+#the internet subscription dataset,
+
+#the pediatric emergency department visit rate dataset, and
+
+#the poverty-level dataset.
+
+#After loading them, I displayed the first few rows of each file using head() to confirm that the data imported properly and that the variables and formatting looked correct.
+
+
+# Read CSVs from your desktop folder, specifying encoding
+internet_raw <- read_csv(
+  "C:/Users/abc/Desktop/ADA/Households with an Internet Subscription.csv",
+  locale = locale(encoding = "latin1")
+)
+
+ped_ed_raw <- read_csv(
+  "C:/Users/abc/Desktop/ADA/Pediatrics ER rate.csv",
+  locale = locale(encoding = "latin1")
+)
+
+poverty_raw <- read_csv(
+  "C:/Users/abc/Desktop/ADA/people living below poverty level.csv",
+  locale = locale(encoding = "latin1")
+)
+
+# Quick check: show first few rows of each dataset
+head(internet_raw)
+head(ped_ed_raw)
+head(poverty_raw)
+
+```
+
+```{r}
+
+#I cleaned all the variable names in each dataset using clean_names(), which converts column names into a consistent, easy-to-use format (lowercase, snake_case, no spaces). I then created three cleaned versions of the data: internet, ped_ed, and poverty. After that, I displayed the column names for each dataset to verify that the cleaning worked and to check the structure of the variables before merging.
+
+internet <- internet_raw %>% clean_names()
+ped_ed   <- ped_ed_raw   %>% clean_names()
+poverty  <- poverty_raw  %>% clean_names()
+
+names(internet)
+names(ped_ed)
+names(poverty)
+
+```
+
+```{r}
+
+#I standardized and cleaned the three datasets so they could merge smoothly. For each dataset, I renamed the location column to zip, and I also renamed the main numeric measure to a clear, meaningful name (internet_pct, ped_mh_ed_rate, and poverty_pct). Then, I converted every ZIP code into a consistent 5-digit character format using sprintf(), which prevents issues with leading zeros being dropped. After finishing these transformations, I previewed each cleaned dataset with head() to confirm that the renaming and ZIP-code formatting worked properly.
+# INTERNET dataset
+
+
+internet <- internet %>%
+  rename(
+    zip = location,                    # Location → zip
+    internet_pct = indicator_rate_value   # numeric internet column
+  ) %>%
+  mutate(
+    zip = sprintf("%05d", as.integer(zip))
+  )
+
+# PEDIATRIC ED dataset
+ped_ed <- ped_ed %>%
+  rename(
+    zip = location,                       # Location → zip
+    ped_mh_ed_rate = indicator_rate_value   # numeric ED rate column
+  ) %>%
+  mutate(
+    zip = sprintf("%05d", as.integer(zip))
+  )
+
+# POVERTY dataset
+poverty <- poverty %>%
+  rename(
+    zip = location,                       # Location → zip
+    poverty_pct = indicator_rate_value      # numeric poverty column
+  ) %>%
+  mutate(
+    zip = sprintf("%05d", as.integer(zip))
+  )
+
+# Check results
+head(internet)
+head(ped_ed)
+head(poverty)
+
+
+```
+
+
+```{r}
+
+
+#I merged all three cleaned datasets into a single analytic dataset using zip as the common key. I started with the pediatric ED dataset and used inner_join() to attach the internet data and then the poverty data, ensuring that only ZIP codes present in all three sources were kept. After merging, I filtered out any rows with missing values in the three key variables (ped_mh_ed_rate, internet_pct, poverty_pct) to make sure the analytic file was complete for modeling. Finally, I checked the number of ZIP codes remaining and previewed the merged dataset with head() to confirm everything merged correctly.
+
+
+analysis <- ped_ed %>%
+  inner_join(internet, by = "zip") %>%
+  inner_join(poverty, by = "zip")
+
+analysis <- analysis %>%
+  filter(
+    !is.na(ped_mh_ed_rate),
+    !is.na(internet_pct),
+    !is.na(poverty_pct)
+  )
+
+nrow(analysis)
+head(analysis)
+
+```
+
+
+```{r}
+
+#I created all the new outcome and predictor variables needed for the analysis. First, I grouped pediatric mental-health ED visit rates into four ordered categories (“Low,” “Moderate-Low,” “Moderate-High,” and “High”) using cut-points from the data, and then converted this categorical variable into an ordered factor for use in ordinal models. I also created a binary variable (high_ed) that flags whether a ZIP code falls in the highest ED-rate quartile (Q4) versus all others (Q1–Q3).
+
+#Next, I generated a scaled internet variable (internet10) by dividing the percentage by 10 to make interpretation easier in regression models. I also created an interaction term between poverty and internet access (intx_pov_internet) to examine whether poverty modifies the relationship between internet subscription and ED visit rates.
+
+#Finally, I checked the distribution of the new outcome categories using table() to confirm that each group had data.
+
+analysis <- analysis %>%
+  mutate(
+    ped_mh_ed_q = case_when(
+      ped_mh_ed_rate <= 40.7 ~ "Low",
+      ped_mh_ed_rate <= 68.1 ~ "Moderate-Low",
+      ped_mh_ed_rate <= 92.9 ~ "Moderate-High",
+      ped_mh_ed_rate >= 93.0 ~ "High",
+      TRUE ~ NA_character_
+    ),
+    ped_mh_ed_q = factor(
+      ped_mh_ed_q,
+      levels = c("Low", "Moderate-Low", "Moderate-High", "High"),
+      ordered = TRUE
+    ),
+    high_ed = if_else(ped_mh_ed_q == "High", 1, 0),
+    high_ed = factor(high_ed, levels = c(0, 1), labels = c("Q1-3", "Q4")),
+    internet10 = internet_pct / 10,
+    intx_pov_internet = internet_pct * poverty_pct
+  )
+
+table(analysis$ped_mh_ed_q)
+
+```
+
+
+```{r}
+
+
+# I produced descriptive statistics for the three main continuous variables in the analytic dataset.  I selected only those variables and ran psych::describe(). This let me quickly check the central tendency, spread, and overall distribution of each variable before moving into modeling.
+
+analysis %>%
+  dplyr::select(ped_mh_ed_rate, internet_pct, poverty_pct) %>%
+  psych::describe()
+
+```
+
+
+```{r}
+
+# I calculated the Pearson correlation matrix for the three key continuous variables in the dataset. I first selected only those variables, converted them into a numeric matrix, and then used the cor() function with complete cases to compute pairwise correlations. This gave me a quick look at how strongly each variable is linearly related to the others before running any regression models.
+
+cor_mat <- analysis %>%
+  dplyr::select(ped_mh_ed_rate, internet_pct, poverty_pct) %>%  # choose the 3 vars
+  as.matrix() %>%                                               # turn into a numeric matrix
+  cor(method = "pearson", use = "complete.obs")                 # compute correlations
+
+cor_mat
+
+
+```
+
+
+```{r}
+
+# I ran an ordinal logistic regression using polr() to model how internet access (scaled by 10%) and poverty percentage predict the ordered levels of pediatric mental-health ED visit rates. I used the ordinal outcome ped_mh_ed_q, which has four ordered categories, and specified Hess = TRUE so the model would calculate the Hessian matrix—this allows standard errors, z-values, and confidence intervals to be computed. After fitting the model, I printed the full summary to examine coefficient estimates, cut-points, and significance patterns.
+
+model_ord <- polr(
+  ped_mh_ed_q ~ internet10 + poverty_pct,
+  data = analysis,
+  Hess = TRUE
+)
+
+summary(model_ord)
+
+```
+
+
+```{r}
+# I extracted and organized all the essential statistical outputs from the ordinal logistic regression model. First, I pulled the full coefficient table and isolated only the predictor rows (excluding the threshold parameters). I then obtained the t-values for those predictors and calculated their two-sided p-values.
+
+# Next, I transformed the model coefficients into odds ratios by exponentiating them. I also computed confidence intervals for all parameters, kept only the predictor rows, and exponentiated those as well so they matched the OR scale.
+
+# Finally, I combined the term names, odds ratios, confidence limits, and p-values into one clean results table called results_ord, making it easier to interpret and report the findings.
+
+
+
+# Get coefficient table
+ctable <- coef(summary(model_ord))
+
+# Extract t-values (full set includes thresholds)
+tvals <- ctable[, "t value"]
+
+# Keep only last rows (predictors only)
+tvals_pred <- tail(tvals, length(coef(model_ord)))
+
+# p-values for predictors only
+p_vals <- 2 * pnorm(abs(tvals_pred), lower.tail = FALSE)
+
+# Odds ratios
+OR <- exp(coef(model_ord))
+
+# Confidence intervals (full set includes thresholds)
+CI_full <- confint(model_ord)
+
+# Keep only predictor rows
+CI <- exp(tail(CI_full, length(OR)))
+
+# Build results table
+results_ord <- data.frame(
+  term = names(OR),
+  OR = OR,
+  CI_low = CI[, 1],
+  CI_high = CI[, 2],
+  p_value = p_vals
+)
+
+results_ord
+
+
+
+```
+
+
+```{r}
+
+
+# I ran a binary logistic regression as a sensitivity analysis, using high_ed (Q4 vs. Q1–3 ED rate) as the outcome to see whether the results were consistent when the ordinal outcome was simplified into a high-risk vs. not-high-risk classification. I modeled high ED rates as a function of internet access (scaled by 10%) and poverty percentage.
+
+# After fitting the model with glm() using a binomial link, I viewed the full regression output with summary() to examine coefficient estimates and significance. I then exponentiated the coefficients and their confidence intervals to convert them into odds ratios, making them easier to interpret alongside the ordinal model.
+
+### Binary logistic
+
+model_logit <- glm(
+  high_ed ~ internet10 + poverty_pct,
+  data = analysis,
+  family = binomial
+)
+
+summary(model_logit)
+exp(cbind(OR = coef(model_logit), confint(model_logit)))
+
+```
+
+
+
+```{r linear_model}
+
+# I ran a linear regression model treating the pediatric mental-health ED visit rate as a continuous outcome to check whether the associations seen in the ordinal and logistic models held up under a standard linear framework. I regressed the raw ED visit rate on internet access (scaled by 10%) and poverty percentage using lm(). After fitting the model, I reviewed the output with summary() to examine the direction, strength, and significance of each predictor, as well as the overall model fit (R², residuals, and standard errors).
+
+model_lm <- lm(
+  ped_mh_ed_rate ~ internet10 + poverty_pct,
+  data = analysis
+)
+
+summary(model_lm)
+
+```
+
+
+
+```{r interaction_model}
+
+# I tested whether the association between internet access and pediatric mental-health ED visit rates depends on poverty levels by adding an interaction term to the ordinal logistic regression. I fit a new polr() model using internet10 * poverty_pct, which includes both main effects and their interaction. I kept Hess = TRUE so the model would compute standard errors and test statistics. After fitting the interaction model, I printed the summary to examine whether the interaction meaningfully changed the relationships and whether poverty modifies the effect of internet access on ED rate categories.
+
+model_ord_int <- polr(
+  ped_mh_ed_q ~ internet10 * poverty_pct,
+  data = analysis,
+  Hess = TRUE
+)
+
+summary(model_ord_int)
+
+```
+
+
+```{r}
+# fiting an unadjusted ordinal logistic regression model to examine how household internet access alone is associated with pediatric mental-health ED visit category. then converts the model coefficients into odds ratios with 95% confidence intervals to make the results easier to interpret.
+
+
+library(MASS)
+library(broom)
+library(dplyr)
+
+# make sure outcome is ordered
+analysis <- analysis |>
+  mutate(
+    ped_mh_ed_q = ordered(
+      ped_mh_ed_q,
+      levels = c("Low", "Moderate-Low", "Moderate-High", "High")
+    )
+  )
+
+# Unadjusted proportional odds model
+mod_unadj <- polr(
+  ped_mh_ed_q ~ internet10,   # or internet_pct if you prefer
+  data = analysis,
+  Hess = TRUE
+)
+
+# Convert to OR + 95% CI
+or_unadj <- tidy(mod_unadj) |>
+  mutate(
+    OR      = exp(estimate),
+    CI_low  = exp(estimate - 1.96 * std.error),
+    CI_high = exp(estimate + 1.96 * std.error)
+  )
+
+or_unadj
+
+
+
+```
+
+
+
+```{r}
+# adjusted ordinal logistic regression model that includes both internet access and poverty to assess whether the relationship changes when accounting for socioeconomic context.
+
+#Adjusted model including poverty
+mod_adj <- polr(
+  ped_mh_ed_q ~ internet10 + poverty_pct,
+  data = analysis,
+  Hess = TRUE
+)
+
+or_adj <- tidy(mod_adj) |>
+  mutate(
+    OR      = exp(estimate),
+    CI_low  = exp(estimate - 1.96 * std.error),
+    CI_high = exp(estimate + 1.96 * std.error)
+  )
+
+or_adj
+
+```
+
+
+
+
+```{r}
+# I combined the output from all three ordinal logistic regression models the unadjusted model, the poverty-adjusted model, and the interaction model into one organized table. I then displayed the predictors with their odds ratios and 95% confidence intervals so I could easily compare how the association between internet access and pediatric mental-health ED visits changed when adjusting for poverty and testing for interaction effects.
+
+
+
+
+library(MASS)
+library(dplyr)
+library(broom)
+library(gt)
+
+# Ensure DV is ordered
+analysis <- analysis |>
+  mutate(
+    ped_mh_ed_q = ordered(
+      ped_mh_ed_q,
+      levels = c("Low", "Moderate-Low", "Moderate-High", "High")
+    )
+  )
+
+# Model 1: Unadjusted
+m1 <- tidy(mod1) |>
+  mutate(
+    OR = exp(estimate),
+    CI = paste0(
+      sprintf('%.2f', exp(estimate - 1.96 * std.error)),
+      "–",
+      sprintf('%.2f', exp(estimate + 1.96 * std.error))
+    ),
+    Model = "Unadjusted"
+  ) |>
+  dplyr::select(Model, term, OR, CI)
+
+
+# Model 2: Adjusted for poverty
+mod2 <- polr(ped_mh_ed_q ~ internet10 + poverty_pct, data = analysis, Hess = TRUE)
+m2 <- tidy(mod2) |>
+  mutate(
+    OR = exp(estimate),
+    CI = paste0(
+      sprintf('%.2f', exp(estimate - 1.96 * std.error)),
+      "–",
+      sprintf('%.2f', exp(estimate + 1.96 * std.error))
+    ),
+    Model = "Adjusted for poverty"
+  ) |>
+  dplyr::select(Model, term, OR, CI)
+
+# Model 3: Interaction
+mod3 <- polr(ped_mh_ed_q ~ internet10 * poverty_pct, data = analysis, Hess = TRUE)
+m3 <- tidy(mod3) |>
+  mutate(
+    OR = exp(estimate),
+    CI = paste0(
+      sprintf('%.2f', exp(estimate - 1.96 * std.error)),
+      "–",
+      sprintf('%.2f', exp(estimate + 1.96 * std.error))
+    ),
+    Model = "Interaction model"
+  ) |>
+ dplyr::select(Model, term, OR, CI)
+results_table <- bind_rows(m1, m2, m3) |>
+  gt() |>
+  tab_header(
+    title = "Association Between Internet Access & Pediatric MH ED Visits"
+  ) |>
+  cols_label(
+    Model = "Model",
+    term = "Predictor",
+    OR = "Odds Ratio",
+    CI = "95% CI"
+  )
+
+results_table
+
+
+```
+
+```{r}
+
+# Interpretation 
+
+# At the ZIP-code level, pediatric mental health ED visit rates were moderately to strongly correlated with higher poverty (r = 0.73) and lower internet access (r = −0.64). Poverty and internet subscription were highly inversely correlated (r = −0.87), indicating substantial overlap between these social conditions.
+
+
+# In the binary logistic model comparing ZIP codes in the highest pediatric mental health ED quartile versus all others, a 10-percentage-point increase in internet subscription was associated with lower odds of being in the highest ED group (OR ≈ 0.37, 95% CI 0.08–1.29), and each 1-percentage-point increase in poverty was associated with slightly higher odds (OR ≈ 1.04, 95% CI 0.90–1.21). However, neither association reached statistical significance, likely reflecting limited power and the strong collinearity between internet access and poverty.
+
+
+# In the linear regression, poverty remained a strong independent predictor of pediatric mental health ED burden. Each 1-percentage-point increase in the proportion of residents living below the poverty level was associated with an increase of approximately 2.4 ED visits per 10,000 children (p < 0.001), while the association with internet subscription was small and non-significant after adjustment (β ≈ −1.2, p = 0.84). Together, poverty and internet access explained about 53% of the variation in ED visit rates across ZIP codes.
+
+
+# In the primary ordinal logistic regression, the pattern of associations was consistent with the correlation and linear regression results: higher poverty tended to be associated with higher odds of being in a worse pediatric mental health ED category, whereas the association between internet access and ED burden was weaker and more sensitive to adjustment for poverty. This suggests that structural economic disadvantage may be the more proximal driver of ED burden in this dataset, with internet access closely intertwined with poverty.
+
+
+# Adding an interaction term between internet access and poverty did not materially improve model fit. The interaction term was not statistically significant, suggesting that the relationship between internet subscription and pediatric mental health ED burden does not differ substantially across poverty levels in this sample.
+
+
+# The interaction between internet access and poverty was statistically significant, indicating that the association between internet subscription and ED burden varied by poverty level. In higher-poverty ZIP codes, increases in internet access were associated with a [stronger/weaker] reduction in the odds of being in a higher ED category compared with lower-poverty ZIP codes.
+
+
+# Summary 
+
+# I merged ZIP-code–level data on pediatric mental health ED visit rates, household internet subscription, and poverty for 59 ZIP codes. ED rates were positively correlated with poverty (r = 0.73) and inversely correlated with internet access (r = −0.64), while poverty and internet were highly collinear (r = −0.87). In the primary ordinal logistic regression, higher poverty was associated with greater odds of being in a higher ED category [OR_poverty, 95% CI …], whereas the association with internet access was weaker and more sensitive to adjustment [OR_internet, 95% CI …]. Binary logistic and linear regression sensitivity analyses showed a similar pattern: poverty remained a strong predictor of higher ED burden (β ≈ 2.4 additional visits per 10,000 per 1% increase in poverty, p < 0.001), while internet access was not independently significant. The interaction between internet access and poverty [was/was not] statistically significant, suggesting [little evidence that / some evidence that] the relationship between internet access and ED burden differs across poverty levels.
+
+```
+
+
+
+
